@@ -229,6 +229,7 @@ function ManagerSignUpScreen({ go, config, refreshEstateId }: { go: (s: Screen) 
   const set = (k: keyof typeof f) => (v: string) => setF({ ...f, [k]: v })
   const handleSignUp = async () => {
     if (!f.email.trim() || !f.pw.trim()) { setError('Please fill in email and password'); return }
+    if (f.pw.length < 10) { setError('Password must be at least 10 characters'); return }
     setLoading(true); setError('')
     try {
       const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
@@ -1543,7 +1544,7 @@ function TenantOnboardingScreen({ go, config, setTenant, refreshEstateId }: { go
   const handleSave = async () => {
     if (!name.trim() || !house.trim()) return
     if (!email.trim() || !password.trim()) { setError('Email and password required so you can log in on any device'); return }
-    if (password.length < 6) { setError('Password must be at least 6 characters'); return }
+    if (password.length < 10) { setError('Password must be at least 10 characters for security'); return }
     setLoading(true); setError('')
     try {
       // Create Supabase Auth account for the tenant (makes them live across devices)
