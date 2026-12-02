@@ -5,8 +5,9 @@
 // Revenue: 10% service fee added ON TOP of estate dues.
 // ============================================
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { supabase } from './supabase'
+import * as db from './db'
 import { Icon } from '@iconify/react'
 import { QRCodeSVG } from 'qrcode.react'
 import type { Screen, EstateConfig, TenantInfo, Notification, Invoice, Complaint, EmergencyAlert, GuestCode } from './types'
@@ -221,7 +222,7 @@ function ManagerAuthScreen({ go }: { go: (s: Screen) => void }) {
   )
 }
 
-function ManagerSignUpScreen({ go, config }: { go: (s: Screen) => void; config: EstateConfig }) {
+function ManagerSignUpScreen({ go, config, refreshEstateId }: { go: (s: Screen) => void; config: EstateConfig; refreshEstateId?: () => void }) {
   const [f, setF] = useState({ name: '', surname: '', phone: '', email: '', pw: '' })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -230,8 +231,28 @@ function ManagerSignUpScreen({ go, config }: { go: (s: Screen) => void; config: 
     if (!f.email.trim() || !f.pw.trim()) { setError('Please fill in email and password'); return }
     setLoading(true); setError('')
     try {
-      const { error: signUpError } = await supabase.auth.signUp({ email: f.email.trim(), password: f.pw, options: { data: { first_name: f.name, surname: f.surname, phone: f.phone } } })
+      const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
+        email: f.email.trim(),
+        password: f.pw,
+        options: { data: { first_name: f.name, surname: f.surname, phone: f.phone } }
+      })
       if (signUpError) { setError(signUpError.message); setLoading(false); return }
+      // Create estate + manager membership in Supabase
+      const userId = signUpData.user?.id
+      if (userId) {
+        try {
+          const estate = await db.createEstateForManager(userId, f.email.trim(), config)
+          localStorage.setItem('ef_estate_id', estate.id)
+          const cfgData = db.estateRowToConfig(estate)
+          localStorage.setItem('ef_estate_data', JSON.stringify(cfgData))
+          refreshEstateId?.()
+        } catch (e) {
+          console.error('Estate creation failed:', e)
+          setError('Account created but estate setup failed. Please try again.')
+          setLoading(false)
+          return
+        }
+      }
       go('manager-home')
     } catch { setError('Something went wrong. Please try again.') }
     setLoading(false)
@@ -313,22 +334,59 @@ function ManagerSignUpScreen({ go, config }: { go: (s: Screen) => void; config: 
   )
 }
 
-function ManagerLoginScreen({ go, config }: { go: (s: Screen) => void; config: EstateConfig }) {
+function ManagerLoginScreen({ go, config, refreshEstateId, setConfig, setEstateId, setActiveRole }: {
+  go: (s: Screen) => void; config: EstateConfig; refreshEstateId?: () => void
+  setConfig: React.Dispatch<React.SetStateAction<EstateConfig>>
+  setEstateId: (id: string) => void
+  setActiveRole: (r: string) => void
+}) {
   const [email, setEmail] = useState('')
   const [pw, setPw] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  
+
   const handleLogin = async () => {
     if (!email.trim() || !pw.trim()) { setError('Please fill in email and password'); return }
     setLoading(true); setError('')
     try {
       const { data, error: loginError } = await supabase.auth.signInWithPassword({ email: email.trim(), password: pw })
-      console.log('Login result:', data)
       if (loginError) { setError(loginError.message); setLoading(false); return }
+      const user = data.user
+      if (user) {
+        try {
+          const info = await db.loadUserRole(user.id)
+          let estateData: any = null
+          if (info?.estateId) {
+            localStorage.setItem('ef_estate_id', info.estateId)
+            setEstateId(info.estateId)
+            estateData = await db.loadEstateById(info.estateId)
+            localStorage.setItem('ef_role', info.role || '')
+            setActiveRole(info.role || '')
+          } else {
+            const estate = await db.loadEstateForManager(email.trim())
+            if (estate) {
+              localStorage.setItem('ef_estate_id', estate.id)
+              setEstateId(estate.id)
+              estateData = estate
+              await supabase.from('estate_memberships').insert([{
+                user_id: user.id, estate_id: estate.id, role: 'manager', status: 'active',
+              }]).then(({ error }) => { if (error) console.log('Membership note:', error.message) })
+              localStorage.setItem('ef_role', 'manager')
+              setActiveRole('manager')
+            }
+          }
+          if (estateData) {
+            const cfgData = db.estateRowToConfig(estateData)
+            setConfig(prev => ({ ...prev, ...cfgData }))
+            localStorage.setItem('ef_estate_data', JSON.stringify(cfgData))
+          }
+          refreshEstateId?.()
+        } catch (e) { console.error('Role detect failed:', e) }
+      }
       go('manager-home')
-    } catch (e) { setError('Error: ' + (e as Error).message); setLoading(false) }
+    } catch (e) { setError('Error: ' + (e as Error).message) }
+    setLoading(false)
   }
   
   return (
@@ -478,8 +536,42 @@ function EstateProfileScreen({ go, config, setConfig, userEmail }: { go: (s: Scr
       </div>
       <ThemedBtn onClick={async () => {
         const dues = parseInt(form.dues) || 15000
+        const estateId = localStorage.getItem('ef_estate_id')
         try {
-          await supabase.from('estates').insert([{ name: form.name || 'My Estate', manager_email: userEmail || '', join_code: 'EF-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase(), monthly_dues: dues, app_dues: Math.round(dues * 0.10), estate_account_number: form.accountNum, estate_account_name: form.accountName, estate_bank: form.bank }]).select()
+          if (estateId) {
+            // Update existing estate
+            await supabase.from('estates').update({
+              name: form.name || config.estateName,
+              monthly_dues: dues,
+              estate_account_number: form.accountNum,
+              estate_account_name: form.accountName,
+              estate_bank: form.bank,
+            }).eq('id', estateId)
+          } else {
+            // Create new estate record
+            const joinCode = 'EF-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase()
+            const { data: newEstate } = await supabase.from('estates').insert([{
+              name: form.name || 'My Estate',
+              manager_email: userEmail || '',
+              join_code: joinCode,
+              monthly_dues: dues,
+              app_dues: Math.round(dues * 0.10),
+              subscription: 'free',
+              estate_account_number: form.accountNum,
+              estate_account_name: form.accountName,
+              estate_bank: form.bank,
+            }]).select().single()
+            if (newEstate) {
+              localStorage.setItem('ef_estate_id', newEstate.id)
+              // Also create manager membership if user is logged in
+              const { data: { user } } = await supabase.auth.getUser()
+              if (user) {
+                await supabase.from('estate_memberships').insert([{
+                  user_id: user.id, estate_id: newEstate.id, role: 'manager', status: 'active',
+                }]).then(({ error }) => { if (error) console.log('Membership note:', error.message) })
+              }
+            }
+          }
         } catch (err) { console.log('Save note:', err) }
         setConfig({ ...config, estateName: form.name || config.estateName, monthlyDues: dues, estateAccountNumber: form.accountNum, estateAccountName: form.accountName, estateBank: form.bank, bgImageUrl: form.picUrl })
         go('payment-setup')
@@ -697,33 +789,7 @@ function ManagementScreen({ go, config, invoices, complaints, setComplaints }: {
   const totalFees = invoices.filter(i => i.status === 'verified').reduce((s, i) => s + i.serviceFee, 0)
   const totalOutstanding = invoices.filter(i => i.status === 'pending').reduce((s, i) => s + i.baseAmount, 0)
 
-  // Load complaints from Supabase
-  useEffect(() => {
-    const loadComplaints = async () => {
-      try {
-        const estateId = localStorage.getItem('ef_estate_id')
-        if (estateId) {
-          const { data, error } = await supabase.from('complaints').select('*').eq('estate_id', estateId).order('created_at', { ascending: false })
-          if (data && !error) {
-            const mapped: Complaint[] = data.map((d: any) => ({
-              id: d.id,
-              tenantName: d.tenant_name || 'Tenant',
-              houseNumber: d.house_number || 'Unknown',
-              category: d.category || 'Other',
-              description: d.description || '',
-              date: d.created_at?.split('T')[0] || new Date().toLocaleDateString(),
-              status: d.status || 'open',
-              priority: d.priority || 'medium'
-            }))
-            setComplaints(mapped)
-          }
-        }
-      } catch (e) {
-        console.log('Complaint load failed:', e)
-      }
-    }
-    loadComplaints()
-  }, [])
+  // Complaints are loaded by the app-level subscription (in App.tsx)
 
   return <div className="flex flex-col h-full" style={{ backgroundColor: config.color + '18' }}>
     <div className="flex items-center gap-3 px-5 pt-[max(3rem,env(safe-area-inset-top))] pb-4 border-b" style={{ backgroundColor: config.color, borderColor: config.color + '30' }}><PageBack light onClick={() => go('manager-home')} /><h2 className="font-black text-xl">Management</h2></div>
@@ -786,24 +852,20 @@ function AnnouncementEditorScreen({ go, config, setNotifications, notifications 
     { label: 'Forever', value: '0', icon: 'mdi:infinity' },
   ]
 
-  const handleSend = () => {
+  const handleSend = async () => {
     if (!title.trim() || !body.trim()) return
     const hours = parseInt(duration) || 0
-    const expiresAt = hours > 0 ? getExpiryDate(duration) : null
-
-    const notif: Notification = { id: 'n' + Date.now(), title: title.trim(), message: body.trim(), date: new Date().toLocaleDateString(), type: 'announcement', read: false }
-    setNotifications([notif, ...notifications])
-    // Save to Supabase with expiry
-    supabase.from('announcements').insert([{
-      estate_id: localStorage.getItem('ef_estate_id') || '',
-      author_id: null,
-      title: title.trim(),
-      body: body.trim(),
-      priority: 'normal',
-      expires_at: expiresAt,
-      duration_hours: hours
-    }]).then(() => { }, () => { })
-    setTitle(''); setBody(''); setSent(true); setTimeout(() => setSent(false), 2000)
+    const estateId = localStorage.getItem('ef_estate_id') || ''
+    try {
+      const { data: { user } } = await supabase.auth.getUser()
+      const eid = localStorage.getItem('ef_estate_id') || ''
+      // Create in Supabase — the real-time subscription will update notifications automatically
+      await db.createAnnouncement(eid, user?.id ?? null, title.trim(), body.trim(), 'normal', hours > 0 ? hours : null)
+      setTitle(''); setBody(''); setSent(true); setTimeout(() => setSent(false), 2000)
+    } catch (e) {
+      console.error('Announcement save failed:', e)
+      alert('Failed to send announcement. Please try again.')
+    }
   }
   return <div className="flex flex-col h-full" style={{ backgroundColor: config.color + '18' }}>
     <div className="flex items-center gap-3 px-5 pt-[max(3rem,env(safe-area-inset-top))] pb-4 border-b" style={{ backgroundColor: config.color, borderColor: config.color + '30' }}><PageBack light onClick={() => go('manager-home')} /><h2 className="font-black text-xl">Announcements</h2></div>
@@ -856,50 +918,30 @@ function InvoicesScreen({ go, config, invoices, setInvoices, setNotifications, n
   go: (s: Screen) => void; config: EstateConfig; invoices: Invoice[]; setInvoices: (i: Invoice[]) => void; setNotifications: React.Dispatch<React.SetStateAction<Notification[]>>; notifications: Notification[]
 }) {
   const [filter, setFilter] = useState<'all' | 'pending' | 'verified'>('all')
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(false)
 
-  // Load invoices from Supabase
-  useEffect(() => {
-    const loadInvoices = async () => {
-      try {
-        const estateId = localStorage.getItem('ef_estate_id')
-        if (estateId) {
-          const { data, error } = await supabase.from('invoices').select('*').eq('estate_id', estateId).order('created_at', { ascending: false })
-          if (data && !error) {
-            const mapped: Invoice[] = data.map((d: any) => ({
-              id: d.id,
-              tenantName: d.tenant_name || 'Tenant',
-              houseNumber: d.house_number || 'Unknown',
-              baseAmount: d.base_amount || 0,
-              serviceFee: d.service_fee || 0,
-              processingFee: 0,
-              totalAmount: d.total_amount || 0,
-              estateSettlement: d.estate_settlement || d.base_amount || 0,
-              estateflowShare: d.estateflow_share || d.service_fee || 0,
-              date: d.date || new Date().toLocaleDateString(),
-              status: d.status || 'pending',
-              verifiedBy: d.verified_by,
-              verifiedDate: d.verified_date,
-              paymentReference: d.payment_reference,
-              currency: d.currency || 'NGN'
-            }))
-            setInvoices(mapped)
-          }
-        }
-      } catch (e) {
-        console.log('Invoice load failed:', e)
-      }
-      setLoading(false)
+  // Invoices are loaded by the app-level subscription (in App.tsx) — no need to fetch here
+  useEffect(() => { setLoading(false) }, [])
+
+  const verifyInvoice = async (id: string) => {
+    try {
+      await db.updateInvoiceStatus(id, 'verified', config.estateName)
+      // Real-time subscription will update state automatically
+      const inv = invoices.find(i => i.id === id)
+      if (inv) setNotifications([{ id: 'n' + Date.now(), title: 'Payment Verified', message: 'Your payment of ₦' + inv.totalAmount.toLocaleString() + ' for ' + inv.houseNumber + ' has been verified.', date: new Date().toLocaleDateString(), type: 'payment', read: false }, ...notifications])
+    } catch (e) {
+      console.error('Verify failed:', e)
+      alert('Failed to verify invoice')
     }
-    loadInvoices()
-  }, [])
-  const verifyInvoice = (id: string) => {
-    const updated = invoices.map(inv => inv.id === id ? { ...inv, status: 'verified' as const, verifiedBy: config.estateName, verifiedDate: new Date().toLocaleDateString() } : inv)
-    setInvoices(updated)
-    const inv = invoices.find(i => i.id === id)
-    if (inv) setNotifications([{ id: 'n' + Date.now(), title: 'Payment Verified', message: 'Your payment of ₦' + inv.totalAmount.toLocaleString() + ' for ' + inv.houseNumber + ' has been verified.', date: new Date().toLocaleDateString(), type: 'payment', read: false }, ...notifications])
   }
-  const rejectInvoice = (id: string) => setInvoices(invoices.map(inv => inv.id === id ? { ...inv, status: 'rejected' as const } : inv))
+  const rejectInvoice = async (id: string) => {
+    try {
+      await db.updateInvoiceStatus(id, 'rejected')
+    } catch (e) {
+      console.error('Reject failed:', e)
+      alert('Failed to reject invoice')
+    }
+  }
   const filtered = invoices.filter(i => filter === 'all' || i.status === filter)
   const pendingCount = invoices.filter(i => i.status === 'pending').length
 
@@ -1303,7 +1345,10 @@ function ThemeCustomizerScreen({ go, config, setConfig, userEmail }: { go: (s: S
         </div>
         <ThemedBtn onClick={async () => {
         // Save customization to Supabase so tenants/staff inherit it
-        try { await supabase.from('estates').update({ primary_color: config.color, font_family: config.fontFamily, theme_id: config.themeId, layout_id: config.layoutId, background_type: config.backgroundType, gradient_angle: config.gradientAngle, gradient_color1: config.gradientColors[0], gradient_color2: config.gradientColors[1], bg_image_url: config.bgImageUrl, enable_3d: config.enable3D }).eq('manager_email', userEmail) } catch (e) { console.error('Theme save failed:', e) }
+        const estateId = localStorage.getItem('ef_estate_id')
+        if (estateId) {
+          try { await db.saveEstateConfig(estateId, config) } catch (e) { console.error('Theme save failed:', e) }
+        }
         go('manager-home')
       }} color={currentTheme.primary}>Apply & Save ✓</ThemedBtn>
         <button onClick={() => setConfig(DEFAULT_CONFIG)} className="w-full py-3 text-sm font-semibold text-center" style={{ color: currentTheme.textSecondary }}>Reset to Default</button>
@@ -1345,37 +1390,20 @@ function TenantCodeScreen({ go, config, setConfig }: { go: (s: Screen) => void; 
     setLoading(true); setError('')
     try {
       // Lookup estate from Supabase by join code (cross-device!)
-      const { data, error } = await supabase.rpc('find_estate_by_join_code', { p_join_code: code.trim().toUpperCase() })
-      if (error || !data || data.length === 0) {
+      const estate = await db.loadEstateByJoinCode(code.trim())
+      if (!estate) {
         setError('Invalid code. Check with your estate manager.')
         setLoading(false); return
       }
-      const estate = data[0]
       // Load estate config from database
-      const fetchedConfig = {
-        ...config,
-        estateName: estate.estate_name,
-        joinCode: code.trim().toUpperCase(),
-        monthlyDues: estate.monthly_dues || 15000,
-        estateAccountNumber: '',
-        estateAccountName: estate.estate_account_name || '',
-        estateBank: estate.estate_bank || '',
-        // Inherit manager's design
-        color: estate.primary_color || '#1B873F',
-        fontFamily: estate.font_family || config.fontFamily,
-        themeId: estate.theme_id || 'modern-green',
-        layoutId: estate.layout_id || 'modern',
-        backgroundType: estate.background_type || 'solid',
-        gradientAngle: estate.gradient_angle || 135,
-        gradientColors: [estate.gradient_color1 || '#1B873F', estate.gradient_color2 || '#065f46'] as [string, string] as [string, string],
-        bgImageUrl: estate.bg_image_url || '',
-        enable3D: estate.enable_3d !== false,
-      }
+      const cfgData = db.estateRowToConfig(estate)
+      const fetchedConfig = { ...config, ...cfgData }
       localStorage.setItem('ef_estate_data', JSON.stringify(fetchedConfig))
-      localStorage.setItem('ef_estate_id', estate.estate_id)
+      localStorage.setItem('ef_estate_id', estate.id)
       setConfig(fetchedConfig)
       go('tenant-onboarding')
     } catch (e) {
+      console.error('Join error:', e)
       setError('Network error. Please try again.')
     }
     setLoading(false)
@@ -1461,14 +1489,43 @@ function TenantCodeScreen({ go, config, setConfig }: { go: (s: Screen) => void; 
   )
 }
 
-function TenantOnboardingScreen({ go, config, setTenant }: { go: (s: Screen) => void; config: EstateConfig; setTenant: (t: TenantInfo) => void }) {
-  const [name, setName] = useState(''); const [house, setHouse] = useState(''); const [avatar, setAvatar] = useState(''); const [email, setEmail] = useState('')
-  const handleSave = async () => { if (!name.trim() || !house.trim()) return
-    const newTenant = { name: name.trim(), houseNumber: house.trim(), avatar, email: email.trim(), joinedDate: new Date().toLocaleDateString(), phone: '' }
-    setTenant(newTenant)
-    // Save to Supabase so manager can see this tenant
-    try { await supabase.from('tenants').insert([{ estate_id: localStorage.getItem('ef_estate_id') || '', name: name.trim(), house_number: house.trim(), email: email.trim(), joined_date: new Date().toLocaleDateString(), user_id: (await supabase.auth.getUser()).data.user?.id || null }]) } catch (e) { console.error('Tenant save failed:', e) }
-    go('tenant-home') }
+function TenantOnboardingScreen({ go, config, setTenant, refreshEstateId }: { go: (s: Screen) => void; config: EstateConfig; setTenant: (t: TenantInfo) => void; refreshEstateId?: () => void }) {
+  const [name, setName] = useState(''); const [house, setHouse] = useState(''); const [avatar, setAvatar] = useState(''); const [email, setEmail] = useState(''); const [password, setPassword] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const currentEstateId = localStorage.getItem('ef_estate_id') || ''
+  const handleSave = async () => {
+    if (!name.trim() || !house.trim()) return
+    if (!email.trim() || !password.trim()) { setError('Email and password required so you can log in on any device'); return }
+    if (password.length < 6) { setError('Password must be at least 6 characters'); return }
+    setLoading(true); setError('')
+    try {
+      // Create Supabase Auth account for the tenant (makes them live across devices)
+      const { data: authData, error: authError } = await supabase.auth.signUp({
+        email: email.trim(),
+        password,
+        options: { data: { first_name: name, role: 'tenant' } }
+      })
+      if (authError) { setError(authError.message); setLoading(false); return }
+      const userId = authData.user?.id || null
+      const newTenant = { name: name.trim(), houseNumber: house.trim(), avatar, email: email.trim(), joinedDate: new Date().toLocaleDateString(), phone: '' }
+      setTenant(newTenant)
+      localStorage.setItem('ef_role', 'tenant')
+      // Save tenant + membership to Supabase
+      await db.tenantJoinEstate(currentEstateId, userId, {
+        name: name.trim(),
+        houseNumber: house.trim(),
+        email: email.trim(),
+        phone: '',
+      })
+      refreshEstateId?.()
+      go('tenant-home')
+    } catch (e) {
+      console.error('Tenant onboarding failed:', e)
+      setError('Something went wrong. Please try again.')
+    }
+    setLoading(false)
+  }
   return <div className="flex flex-col h-full relative overflow-hidden" style={{ backgroundColor: config.color + '18' }}>
     <House3DOverlay config={config} />
     <div className="flex items-center gap-3 px-5 pt-[max(3rem,env(safe-area-inset-top))] pb-4 bg-white/90 backdrop-blur-sm border-b border-gray-100 relative z-10"><PageBack onClick={() => go('tenant-code')} /><h2 className="font-black text-xl" style={{ fontFamily: config.fontFamily }}>Welcome to {config.estateName}</h2></div>
@@ -1477,8 +1534,10 @@ function TenantOnboardingScreen({ go, config, setTenant }: { go: (s: Screen) => 
       <div className="flex justify-center"><div className="flex gap-2 flex-wrap justify-center">{AVATARS.map((a, i) => (<button key={i} onClick={() => setAvatar(a)} className={'w-12 h-12 rounded-full transition-all bg-white overflow-hidden ' + (avatar === a ? 'ring-4 shadow-lg' : '')} style={{ borderColor: avatar === a ? config.color : 'transparent', borderWidth: avatar === a ? '3px' : '0' }}><div style={{width:'100%',height:'100%'}} dangerouslySetInnerHTML={{__html: a}} /></button>))}</div></div>
       <Field placeholder="Your Full Name" value={name} onChange={setName} />
       <Field placeholder="House / Unit Number" value={house} onChange={setHouse} />
-      <Field placeholder="Email (optional)" type="email" value={email} onChange={setEmail} />
-      <ThemedBtn onClick={handleSave} color={name.trim() && house.trim() ? config.color : '#d1d5db'} className={(name.trim() && house.trim()) ? '' : 'opacity-50'}>Save Profile →</ThemedBtn>
+      <Field placeholder="Email (for login on any device)" type="email" value={email} onChange={setEmail} />
+      <Field placeholder="Create a password (min 6 chars)" type="password" value={password} onChange={setPassword} />
+      {error && <div className="bg-red-500/20 backdrop-blur-sm rounded-xl px-4 py-3 border border-red-400/40"><p className="text-red-700 text-sm font-semibold">{error}</p></div>}
+      <ThemedBtn onClick={handleSave} color={name.trim() && house.trim() && email.trim() && password.trim() ? config.color : '#d1d5db'} className={(name.trim() && house.trim() && email.trim() && password.trim()) ? '' : 'opacity-50'}>{loading ? 'Setting up...' : 'Create Account & Join →'}</ThemedBtn>
     </div>
   </div>
 }
@@ -1656,17 +1715,19 @@ function TenantPayScreen({ go, config, invoices, setInvoices, setNotifications, 
       setTimeout(() => window.location.reload(), 2000)
     }
   }, [])
-  const handlePay = () => {
-    // SECURITY: Real payment requires Paystack integration (backend Edge Function)
-    // This simulates the payment REQUEST being created (not verified)
-    // In production: call Edge Function → initialize Paystack → redirect to checkout
-    // Webhook will verify and mark as successful server-side
+  const handlePay = async () => {
     setProcessing(true)
-    setTimeout(() => {
+    setTimeout(async () => {
       setProcessing(false); setPaid(true)
       if (pending) {
-        // Mark as PENDING (not verified) — manager or webhook must verify
-        setInvoices(invoices.map(inv => inv.id === pending.id ? { ...inv, status: 'pending' as const, paymentReference: 'EF-PEND-' + Math.floor(10000000 + Math.random() * 90000000) } : inv))
+        const ref = 'EF-PEND-' + Math.floor(10000000 + Math.random() * 90000000)
+        try {
+          // Update invoice in DB so manager sees it immediately
+          await supabase.from('invoices').update({ status: 'pending', payment_reference: ref }).eq('id', pending.id)
+          // Real-time subscription will sync state to all clients
+        } catch (e) {
+          console.error('Payment update failed:', e)
+        }
         setNotifications([{ id: 'n' + Date.now(), title: 'Payment Submitted', message: 'Your payment of ₦' + pending.totalAmount.toLocaleString() + ' is being processed. Awaiting verification.', date: new Date().toLocaleDateString(), type: 'payment', read: false }, ...notifications])
       }
     }, 2500)
@@ -1713,14 +1774,24 @@ function TenantComplaintsScreen({ go, config, tenant, complaints, setComplaints,
   go: (s: Screen) => void; config: EstateConfig; tenant: TenantInfo | null; complaints: Complaint[]; setComplaints: (c: Complaint[]) => void; setNotifications: React.Dispatch<React.SetStateAction<Notification[]>>; notifications: Notification[]
 }) {
   const [selected, setSelected] = useState<string | null>(null); const [desc, setDesc] = useState(''); const [submitted, setSubmitted] = useState(false)
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!selected || !desc.trim() || !tenant) return
-    const newComplaint = { id: 'c' + Date.now(), tenantName: tenant.name, houseNumber: tenant.houseNumber, category: selected, description: desc.trim(), date: new Date().toLocaleDateString(), status: 'open' as const, priority: 'medium' as const }
-    setComplaints([newComplaint, ...complaints])
-    // Save to Supabase so manager sees it
-    supabase.from('complaints').insert([{ estate_id: localStorage.getItem('ef_estate_id') || '', tenant_name: tenant.name, house_number: tenant.houseNumber, category: selected, description: desc.trim(), status: 'open' }]).then(() => { }, () => { })
-    setNotifications([{ id: 'n' + Date.now(), title: 'Report Submitted', message: 'Your ' + selected + ' report has been sent to management.', date: new Date().toLocaleDateString(), type: 'maintenance', read: false }, ...notifications])
-    setDesc(''); setSelected(null); setSubmitted(true); setTimeout(() => setSubmitted(false), 2500)
+    const estateId = localStorage.getItem('ef_estate_id') || ''
+    try {
+      const { data: { user } } = await supabase.auth.getUser()
+      await db.createComplaint(estateId, user?.id ?? null, {
+        tenantName: tenant.name,
+        houseNumber: tenant.houseNumber,
+        category: selected,
+        description: desc.trim(),
+      })
+      // Real-time subscription will update state automatically
+      setNotifications([{ id: 'n' + Date.now(), title: 'Report Submitted', message: 'Your ' + selected + ' report has been sent to management.', date: new Date().toLocaleDateString(), type: 'maintenance', read: false }, ...notifications])
+      setDesc(''); setSelected(null); setSubmitted(true); setTimeout(() => setSubmitted(false), 2500)
+    } catch (e) {
+      console.error('Complaint submit failed:', e)
+      alert('Failed to submit report. Please try again.')
+    }
   }
   if (submitted) return <div className="flex flex-col h-full items-center justify-center px-8 gap-5" style={{ backgroundColor: config.color + '18' }}><SuccessAnimation message="Report Submitted!" subtext="Management has been notified." color={config.color} /><ThemedBtn onClick={() => go('tenant-home')} color={config.color}>Back to Home</ThemedBtn></div>
   return <div className="flex flex-col h-full" style={{ backgroundColor: config.color + '18' }}>
@@ -1813,7 +1884,20 @@ function EmergencyScreen({ go, config, tenant, alerts, setAlerts }: { go: (s: Sc
         <p className="text-xs text-center mb-4" style={{ color: isGB ? '#a1a1aa' : '#6b7280' }}>Your location ({tenant?.houseNumber}) will be sent to security & management immediately.</p>
         <div className="flex gap-3">
           <button onClick={() => setAlertType('')} className="flex-1 py-3 rounded-xl font-bold active:scale-[0.98]" style={{ backgroundColor: isGB ? '#333' : '#f3f4f6', color: isGB ? '#fca5a5' : '#374151' }}>Cancel</button>
-          <button onClick={() => { setSent(true); setAlerts([{ id: 'e' + Date.now(), type: alertType, houseNumber: tenant?.houseNumber || 'Unknown', tenantName: tenant?.name || 'Unknown', date: new Date().toLocaleString(), location: tenant?.houseNumber || '', status: 'active' }, ...alerts]) }} className="flex-1 py-3 rounded-xl font-bold text-white active:scale-[0.98]" style={{ backgroundColor: config.color }}>SEND ALERT</button>
+          <button onClick={async () => {
+            setSent(true)
+            const estateId = localStorage.getItem('ef_estate_id') || ''
+            try {
+              const { data: { user } } = await supabase.auth.getUser()
+              await db.createEmergencyAlert(estateId, user?.id ?? null, {
+                type: alertType || 'Unknown',
+                houseNumber: tenant?.houseNumber || 'Unknown',
+                tenantName: tenant?.name || 'Unknown',
+                location: tenant?.houseNumber || '',
+              })
+              // Real-time subscription will sync alerts to manager
+            } catch (e) { console.error('Alert create failed:', e) }
+          }} className="flex-1 py-3 rounded-xl font-bold text-white active:scale-[0.98]" style={{ backgroundColor: config.color }}>SEND ALERT</button>
         </div>
       </div>}
     </div>
@@ -1833,7 +1917,22 @@ function GuestScreen({ go, config, tenant, guestCodes, setGuestCodes }: { go: (s
             { label: 'Email', action: () => { window.open('mailto:?subject=Guest Access Code&body=' + encodeURIComponent('Code: ' + code + ' for ' + config.estateName)) } },
             { label: 'Copy', action: async () => { try { await navigator.clipboard.writeText(code); alert('Code copied: ' + code) } catch { alert('Copy failed. Code: ' + code) } } }
           ].map((a) => (<button key={a.label} onClick={a.action} className="py-3 rounded-xl font-bold text-sm shadow-sm active:scale-[0.98]" style={{ backgroundColor: "white", border: "1px solid " + config.color + "20", color: config.color }}>{a.label}</button>))}</div></div></div>
-  if (step === 'details') return <div className="flex flex-col h-full" style={{ backgroundColor: config.color + '18' }}><div className="flex items-center gap-3 px-5 pt-[max(3rem,env(safe-area-inset-top))] pb-4 border-b" style={{ backgroundColor: config.color, borderColor: config.color + '30' }}><PageBack light onClick={() => setStep('choose')} /><h2 className="font-black text-xl">{guestType} Details</h2></div><div className="flex-1 px-5 py-5 flex flex-col gap-4"><Field placeholder="Guest name" value={guestName} onChange={setGuestName} /><ThemedBtn onClick={() => { const c = 'G-' + Math.floor(1000 + Math.random() * 9000); setCode(c); setGuestCodes([{ code: c, type: guestType || '', name: guestName, house: tenant?.houseNumber || '', date: new Date().toLocaleString() }, ...guestCodes]); setStep('code') }} color={guestName.trim() ? config.color : '#d1d5db'} className={guestName.trim() ? '' : 'opacity-50'}>Generate Code →</ThemedBtn></div></div>
+  if (step === 'details') return <div className="flex flex-col h-full" style={{ backgroundColor: config.color + '18' }}><div className="flex items-center gap-3 px-5 pt-[max(3rem,env(safe-area-inset-top))] pb-4 border-b" style={{ backgroundColor: config.color, borderColor: config.color + '30' }}><PageBack light onClick={() => setStep('choose')} /><h2 className="font-black text-xl">{guestType} Details</h2></div><div className="flex-1 px-5 py-5 flex flex-col gap-4"><Field placeholder="Guest name" value={guestName} onChange={setGuestName} /><ThemedBtn onClick={async () => {
+    const c = 'G-' + Math.floor(1000 + Math.random() * 9000)
+    setCode(c)
+    const estateId = localStorage.getItem('ef_estate_id') || ''
+    try {
+      const { data: { user } } = await supabase.auth.getUser()
+      await db.createGuestCode(estateId, user?.id ?? null, {
+        code: c,
+        guest_type: guestType || '',
+        guest_name: guestName.trim(),
+        house_number: tenant?.houseNumber || '',
+      })
+      // Real-time subscription updates guestCodes
+    } catch (e) { console.error('Guest code create failed:', e) }
+    setStep('code')
+  }} color={guestName.trim() ? config.color : '#d1d5db'} className={guestName.trim() ? '' : 'opacity-50'}>Generate Code →</ThemedBtn></div></div>
   return <div className="flex flex-col h-full" style={{ backgroundColor: config.color + '18' }}><div className="flex items-center gap-3 px-5 pt-[max(3rem,env(safe-area-inset-top))] pb-4 border-b" style={{ backgroundColor: config.color, borderColor: config.color + '30' }}><PageBack light onClick={() => go('tenant-home')} /><h2 className="font-black text-xl">Guest Access</h2></div><div className="flex-1 px-5 py-6 flex flex-col gap-3"><p className="text-sm text-gray-500 text-center mb-3">Who are you expecting?</p>{GUEST_TYPES.map((t) => (<button key={t.label} onClick={() => { setGuestType(t.label); setStep('details') }} className="flex items-center gap-4 rounded-2xl p-4 shadow-sm active:scale-[0.98] text-left" style={{ backgroundColor: "white", border: "1px solid " + config.color + "18" }}><div className="w-14 h-14 rounded-2xl flex items-center justify-center" style={{ backgroundColor: config.color + '15' }}><Icon icon={t.icon} width="28" height="28" style={{ color: config.color }} /></div><div><p className="font-bold text-gray-900">{t.label}</p></div><svg className="ml-auto" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#d1d5db" strokeWidth="2.5"><path d="M9 18l6-6-6-6" /></svg></button>))}</div></div>
 }
 
@@ -2286,11 +2385,18 @@ export default function App() {
   const [complaints, setComplaints] = useState<Complaint[]>([])
   const [alerts, setAlerts] = useState<EmergencyAlert[]>([])
   const [guestCodes, setGuestCodes] = useState<GuestCode[]>([])
+  const [estateId, setEstateId] = useState<string>(() => localStorage.getItem('ef_estate_id') || '')
   const go = useCallback((s: Screen) => { setMenuOpen(false); setScreen(s) }, [])
 
-  // Auth state listener — verifies session, captures user email
+  // Helper: refresh estateId from localStorage (after signup/join)
+  const refreshEstateId = useCallback(() => {
+    const id = localStorage.getItem('ef_estate_id') || ''
+    setEstateId(id)
+  }, [])
+
+  // Initial session restore + role detection (runs ONCE on mount)
   useEffect(() => {
-    // Load saved estate data immediately from localStorage
+    // Load saved estate data immediately from localStorage (so tenant can see UI before network)
     try {
       const saved = localStorage.getItem('ef_estate_data')
       if (saved) {
@@ -2298,84 +2404,99 @@ export default function App() {
         setConfig(prev => ({ ...prev, ...parsed }))
       }
     } catch {}
-    // Check current session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session?.user?.email) {
-        setUserEmail(session.user.email)
-        // Also try to load from database
-        supabase.from('estates').select('*').eq('manager_email', session.user.email).limit(1).then(({ data }) => {
-          if (data && data.length > 0) {
-            const e = data[0]
-            const dbData = { 
-              estateName: e.name, 
-              joinCode: e.join_code, 
-              monthlyDues: e.monthly_dues || 15000, 
-              estateAccountNumber: e.estate_account_number || '', 
-              estateAccountName: e.estate_account_name || '', 
-              estateBank: e.estate_bank || '',
-              // Customization fields
-              color: e.primary_color || '#1B873F',
-              fontFamily: e.font_family || "'Plus Jakarta Sans', sans-serif",
-              themeId: e.theme_id || 'modern-green',
-              layoutId: e.layout_id || 'modern',
-              backgroundType: e.background_type || 'solid',
-              gradientAngle: e.gradient_angle || 135,
-              gradientColors: [e.gradient_color1 || '#1B873F', e.gradient_color2 || '#065f46'] as [string, string],
-              bgImageUrl: e.bg_image_url || '',
-              enable3D: e.enable_3d !== false,
-              solidBgColor: e.solid_bg_color || ''
+
+    supabase.auth.getSession().then(async ({ data: { session } }) => {
+      if (session?.user) {
+        setUserEmail(session.user.email || '')
+        // Determine role + estate from DB
+        try {
+          const info = await db.loadUserRole(session.user.id)
+          if (info?.estateId) {
+            localStorage.setItem('ef_estate_id', info.estateId)
+            setEstateId(info.estateId)
+            // Load estate config
+            const estate = await db.loadEstateById(info.estateId)
+            if (estate) {
+              const cfgData = db.estateRowToConfig(estate)
+              setConfig(prev => ({ ...prev, ...cfgData }))
+              localStorage.setItem('ef_estate_data', JSON.stringify(cfgData))
             }
-            setConfig(prev => ({ ...prev, ...dbData }))
-            localStorage.setItem('ef_estate_data', JSON.stringify(dbData))
+            localStorage.setItem('ef_role', info.role || '')
+            setActiveRole(info.role || '')
+          } else {
+            // No membership yet — check if they're a manager by email (legacy)
+            const email = session.user.email
+            if (email) {
+              const estate = await db.loadEstateForManager(email)
+              if (estate) {
+                localStorage.setItem('ef_estate_id', estate.id)
+                setEstateId(estate.id)
+                const cfgData = db.estateRowToConfig(estate)
+                setConfig(prev => ({ ...prev, ...cfgData }))
+                localStorage.setItem('ef_estate_data', JSON.stringify(cfgData))
+                // Create manager membership (may have been missing)
+                await supabase.from('estate_memberships').insert([{
+                  user_id: session.user.id,
+                  estate_id: estate.id,
+                  role: 'manager',
+                  status: 'active',
+                }]).then(({ error }) => { if (error) console.log('Membership note:', error.message) })
+                localStorage.setItem('ef_role', 'manager')
+                setActiveRole('manager')
+              }
+            }
           }
-        })
+        } catch (e) {
+          console.error('Role detection failed:', e)
+        }
       }
       setAuthChecked(true)
     })
-    // Listen for changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (session?.user?.email) {
-        setUserEmail(session.user.email)
-        // Load estate from localStorage first (always works)
-        try {
-          const saved = localStorage.getItem('ef_estate_data')
-          if (saved) {
-            const parsed = JSON.parse(saved)
-            setConfig(prev => ({ ...prev, ...parsed }))
-          }
-        } catch (e) { console.error('Local estate load failed:', e) }
-        // Also try database (may fail due to RLS)
-        try {
-          const { data: estates } = await supabase.from('estates').select('*').eq('manager_email', session.user.email).limit(1)
-          if (estates && estates.length > 0) {
-            const e = estates[0]
-            const dbData = { 
-              estateName: e.name, 
-              joinCode: e.join_code, 
-              monthlyDues: e.monthly_dues || 15000, 
-              estateAccountNumber: e.estate_account_number || '', 
-              estateAccountName: e.estate_account_name || '', 
-              estateBank: e.estate_bank || '',
-              // Customization fields
-              color: e.primary_color || '#1B873F',
-              fontFamily: e.font_family || "'Plus Jakarta Sans', sans-serif",
-              themeId: e.theme_id || 'modern-green',
-              layoutId: e.layout_id || 'modern',
-              backgroundType: e.background_type || 'solid',
-              gradientAngle: e.gradient_angle || 135,
-              gradientColors: [e.gradient_color1 || '#1B873F', e.gradient_color2 || '#065f46'] as [string, string],
-              bgImageUrl: e.bg_image_url || '',
-              enable3D: e.enable_3d !== false,
-              solidBgColor: e.solid_bg_color || ''
-            }
-            setConfig(prev => ({ ...prev, ...dbData }))
-            localStorage.setItem('ef_estate_data', JSON.stringify(dbData))
-            if (e.id) localStorage.setItem('ef_estate_id', e.id)
-          }
-        } catch {}
+  }, [])
+
+  // When estateId changes (after login / signup / join), reload config from DB
+  useEffect(() => {
+    if (!estateId) return
+    db.loadEstateById(estateId).then((estate) => {
+      if (estate) {
+        const cfgData = db.estateRowToConfig(estate)
+        setConfig(prev => ({ ...prev, ...cfgData }))
+        localStorage.setItem('ef_estate_data', JSON.stringify(cfgData))
       }
-      if (event === 'SIGNED_OUT') { localStorage.removeItem('ef_role'); localStorage.removeItem('ef_estate_id'); setActiveRole(''); setUserEmail('') }
-      setAuthChecked(true)
+    }).catch(e => console.error('Config reload failed:', e))
+  }, [estateId])
+
+  // Real-time data subscriptions — keyed on estate ID
+  useEffect(() => {
+    if (!estateId) return
+    const unsubs: Array<() => void> = []
+
+    // Announcements (both manager & tenant see these)
+    unsubs.push(db.subscribeToAnnouncements(estateId, setNotifications))
+    // Invoices
+    unsubs.push(db.subscribeToInvoices(estateId, setInvoices))
+    // Complaints
+    unsubs.push(db.subscribeToComplaints(estateId, setComplaints))
+    // Emergency alerts
+    unsubs.push(db.subscribeToAlerts(estateId, setAlerts))
+    // Tenants (manager side)
+    unsubs.push(db.subscribeToTenants(estateId, (rows) => {
+      setTenantLogins(rows.map(t => ({ name: t.name, house: t.houseNumber, date: t.joinedDate })))
+    }))
+    // Guest codes
+    unsubs.push(db.subscribeToGuestCodes(estateId, setGuestCodes))
+
+    return () => { unsubs.forEach(u => u()) }
+  }, [estateId, authChecked])
+
+  // Auth state listener for sign out / sign in events
+  useEffect(() => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        localStorage.removeItem('ef_role')
+        setActiveRole('')
+        setUserEmail('')
+      }
     })
     return () => subscription.unsubscribe()
   }, [])
@@ -2392,22 +2513,48 @@ export default function App() {
     if (screen === 'splash') {
       setTimeout(async () => {
         const role = localStorage.getItem('ef_role')
-        // Security gate: verify Supabase auth session for managers (Patch §5)
-        if (role === 'manager') {
-          const { data: { session } } = await supabase.auth.getSession()
-          if (session?.user) {
-            setUserEmail(session.user.email || '')
-            go('manager-home')
-          } else {
-            // No valid session — force re-auth
-            localStorage.removeItem('ef_role')
-            setActiveRole('')
-            go('manager-auth')
+        const { data: { session } } = await supabase.auth.getSession()
+
+        // Security gate: verify Supabase auth session for both managers and tenants
+        if ((role === 'manager' || role === 'tenant') && session?.user) {
+          setUserEmail(session.user.email || '')
+          // For tenants: if we have estate ID but no tenant loaded yet, restore from DB
+          if (role === 'tenant' && !tenant) {
+            const estateId = localStorage.getItem('ef_estate_id')
+            if (estateId) {
+              try {
+                const { data: tenantRows } = await supabase
+                  .from('tenants')
+                  .select('*')
+                  .eq('estate_id', estateId)
+                  .eq('user_id', session.user.id)
+                  .limit(1)
+                if (tenantRows && tenantRows.length > 0) {
+                  const t = tenantRows[0]
+                  setTenant({
+                    name: t.name,
+                    houseNumber: t.house_number,
+                    avatar: t.avatar || '',
+                    email: t.email || '',
+                    joinedDate: t.joined_date || new Date(t.created_at).toLocaleDateString(),
+                    phone: t.phone || '',
+                  })
+                  go('tenant-home')
+                  return
+                }
+              } catch (e) { console.error('Tenant restore failed:', e) }
+            }
+            go('tenant-code')
+            return
           }
-        }
-        else if (role === 'tenant' && tenant) go('tenant-home')
-        else if (role === 'tenant' && !tenant) go('tenant-code')
-        else if (role === 'service') go('service-role')
+          if (role === 'manager') go('manager-home')
+          else if (role === 'tenant') go('tenant-home')
+        } else if (role === 'manager' || role === 'tenant') {
+          // No valid session — force re-auth
+          localStorage.removeItem('ef_role')
+          setActiveRole('')
+          go(role === 'manager' ? 'manager-auth' : 'tenant-code')
+        } else if (role === 'service') go('service-role')
         else go('role-select')
       }, 2500)
     }
@@ -2429,8 +2576,8 @@ export default function App() {
     splash: <SplashScreen onDone={() => { const role = localStorage.getItem('ef_role'); if (role === 'manager') go('manager-home'); else if (role === 'tenant' && tenant) go('tenant-home'); else if (role === 'tenant') go('tenant-code'); else if (role === 'service') go('service-role'); else go('role-select') }} />,
     'role-select': <RoleSelectScreen go={(s) => { if (s === 'manager-auth') setRole('manager'); else if (s === 'tenant-code') setRole('tenant'); else if (s === 'service-code') setRole('service'); go(s) }} />,
     'manager-auth': <ManagerAuthScreen go={go} />,
-    'manager-signup': <ManagerSignUpScreen go={go} config={config} />,
-    'manager-login': <ManagerLoginScreen go={go} config={config} />,
+    'manager-signup': <ManagerSignUpScreen go={go} config={config} refreshEstateId={refreshEstateId} />,
+    'manager-login': <ManagerLoginScreen go={go} config={config} refreshEstateId={refreshEstateId} setConfig={setConfig} setEstateId={setEstateId} setActiveRole={setActiveRole} />,
     'manager-home': <ManagerHomeScreen go={go} config={config} menuOpen={menuOpen} setMenuOpen={setMenuOpen} notifications={notifications} invoices={invoices} complaints={complaints} alerts={alerts} clearSession={clearSession} tenantLogins={tenantLogins} />,
     'search-tenant': <SearchTenantScreen go={go} config={config} tenantLogins={tenantLogins} invoices={invoices} />,
     'qr-share': <QRShareScreen go={go} config={config} />,
@@ -2442,7 +2589,7 @@ export default function App() {
     invoices: <InvoicesScreen go={go} config={config} invoices={invoices} setInvoices={setInvoices} setNotifications={setNotifications} notifications={notifications} />,
     'manager-settings': <ManagerSettingsScreen go={go} config={config} tenantLogins={tenantLogins} userEmail={userEmail} clearSession={clearSession} />,
     'tenant-code': <TenantCodeScreen go={go} config={config} setConfig={setConfig} />,
-    'tenant-onboarding': <TenantOnboardingScreen go={go} config={config} setTenant={(t) => { setTenant(t); setRole('tenant') }} />,
+    'tenant-onboarding': <TenantOnboardingScreen go={go} config={config} setTenant={(t) => { setTenant(t); setRole('tenant') }} refreshEstateId={refreshEstateId} />,
     'tenant-home': <TenantHomeScreen go={go} config={config} tenant={tenant} notifications={notifications} setNotifications={setNotifications} menuOpen={menuOpen} setMenuOpen={setMenuOpen} />,
     'tenant-bills': <TenantBillsScreen go={go} config={config} tenant={tenant} invoices={invoices} setInvoices={setInvoices} setNotifications={setNotifications} notifications={notifications} />,
     'tenant-pay': <TenantPayScreen go={go} config={config} invoices={invoices} setInvoices={setInvoices} setNotifications={setNotifications} notifications={notifications} />,
