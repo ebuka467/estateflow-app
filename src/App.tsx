@@ -777,6 +777,15 @@ function ManagerHomeScreen({ go, config, menuOpen, setMenuOpen, notifications, i
 // MANAGEMENT SCREEN
 // ============================================
 function ManagementScreen({ go, config, invoices, complaints, setComplaints }: { go: (s: Screen) => void; config: EstateConfig; invoices: Invoice[]; complaints: Complaint[]; setComplaints: (c: Complaint[]) => void }) {
+  const updateStatus = async (id: string, status: Complaint['status']) => {
+    try {
+      await db.updateComplaintStatus(id, status)
+      // Real-time subscription will update complaints state
+    } catch (e) {
+      console.error('Status update failed:', e)
+      alert('Failed to update status')
+    }
+  }
   const [activeTab, setActiveTab] = useState(0)
   const tabs = ['Collection', 'Maintenance', 'Overview']
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul']
@@ -817,8 +826,38 @@ function ManagementScreen({ go, config, invoices, complaints, setComplaints }: {
           ))}
         </div>
       </div>
+      {/* Real Complaint Records (Maintenance tab) */}
+      {activeTab === 1 && complaints.length > 0 && <>
+        <p className="text-xs font-bold text-gray-400 uppercase tracking-wide mb-3 mt-2">Recent Reports ({complaints.length})</p>
+        <div className="flex flex-col gap-2">
+          {complaints.slice(0, 10).map((c) => (
+            <div key={c.id} className="rounded-2xl p-4 shadow-sm" style={{ backgroundColor: "white", border: "1px solid " + config.color + "18" }}>
+              <div className="flex justify-between items-start mb-2">
+                <div>
+                  <p className="font-bold text-sm text-gray-900">{c.category}</p>
+                  <p className="text-xs text-gray-500">{c.tenantName} · {c.houseNumber}</p>
+                </div>
+                <StatusBadge status={c.status} />
+              </div>
+              <p className="text-xs text-gray-600 mb-2">{c.description}</p>
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-gray-400">{c.date}</p>
+                <div className="flex gap-1.5">
+                  {c.status !== 'in-progress' && c.status !== 'resolved' && c.status !== 'closed' && (
+                    <button onClick={() => updateStatus(c.id, 'in-progress')} className="text-xs font-bold px-3 py-1 rounded-lg text-white" style={{ backgroundColor: '#3b82f6' }}>Assign</button>
+                  )}
+                  {c.status !== 'resolved' && c.status !== 'closed' && (
+                    <button onClick={() => updateStatus(c.id, 'resolved')} className="text-xs font-bold px-3 py-1 rounded-lg text-white" style={{ backgroundColor: '#10b981' }}>Resolve</button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </>}
+
       {/* Quick Actions */}
-      <p className="text-xs font-bold text-gray-400 uppercase tracking-wide mb-3">Quick Actions</p>
+      <p className="text-xs font-bold text-gray-400 uppercase tracking-wide mb-3 mt-5">Quick Actions</p>
       <div className="flex flex-col gap-3">
         <button onClick={() => go('announcement-editor')} className="flex items-center gap-4 p-4 rounded-2xl font-bold text-white active:scale-[0.98] transition-transform shadow-sm" style={{ backgroundColor: config.color }}><Icon icon="mdi:bullhorn" width="24" height="24" /><div className="text-left"><p className="text-sm">Send Announcement</p><p className="text-xs opacity-70">Goes to all tenant home screens</p></div></button>
         <button onClick={() => go('invoices')} className="flex items-center gap-4 p-4 rounded-2xl font-bold text-white active:scale-[0.98] transition-transform shadow-sm" style={{ backgroundColor: config.color }}><Icon icon="mdi:receipt" width="24" height="24" /><div className="text-left"><p className="text-sm">Invoices & Payments</p><p className="text-xs opacity-70">{invoices.filter(i => i.status === 'pending').length} pending verification</p></div></button>
@@ -856,15 +895,22 @@ function AnnouncementEditorScreen({ go, config, setNotifications, notifications 
     if (!title.trim() || !body.trim()) return
     const hours = parseInt(duration) || 0
     const estateId = localStorage.getItem('ef_estate_id') || ''
+    if (!estateId) {
+      alert('No estate found. Please log out and sign up again.')
+      return
+    }
     try {
       const { data: { user } } = await supabase.auth.getUser()
-      const eid = localStorage.getItem('ef_estate_id') || ''
+      if (!user) {
+        alert('Please log in again.')
+        return
+      }
       // Create in Supabase — the real-time subscription will update notifications automatically
-      await db.createAnnouncement(eid, user?.id ?? null, title.trim(), body.trim(), 'normal', hours > 0 ? hours : null)
+      await db.createAnnouncement(estateId, user.id, title.trim(), body.trim(), 'normal', hours > 0 ? hours : null)
       setTitle(''); setBody(''); setSent(true); setTimeout(() => setSent(false), 2000)
     } catch (e) {
       console.error('Announcement save failed:', e)
-      alert('Failed to send announcement. Please try again.')
+      alert('Failed to send announcement: ' + (e as Error).message)
     }
   }
   return <div className="flex flex-col h-full" style={{ backgroundColor: config.color + '18' }}>

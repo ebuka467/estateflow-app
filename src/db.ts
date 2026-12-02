@@ -353,6 +353,9 @@ export async function loadGuestCodes(estateId: string) {
 // Writers
 // ---------------------------------------------------------------
 export async function createAnnouncement(estateId: string, userId: string | null, title: string, body: string, priority: string, durationHours: number | null) {
+  // Ensure manager has membership (safety net for older estates)
+  if (userId && estateId) await ensureManagerMembership(userId, estateId)
+
   const expiresAt = durationHours ? new Date(Date.now() + durationHours * 3600_000).toISOString() : null
   const { data, error } = await supabase
     .from('announcements')
@@ -370,6 +373,30 @@ export async function createAnnouncement(estateId: string, userId: string | null
     .single()
   if (error) throw error
   return announcementRowToApp(data)
+}
+
+// Safety net: ensure user has manager membership on an estate.
+// Fixes older estates that were created before memberships were required.
+async function ensureManagerMembership(userId: string, estateId: string) {
+  try {
+    const { data } = await supabase
+      .from('estate_memberships')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('estate_id', estateId)
+      .eq('role', 'manager')
+      .limit(1)
+    if (!data || data.length === 0) {
+      await supabase.from('estate_memberships').insert([{
+        user_id: userId,
+        estate_id: estateId,
+        role: 'manager',
+        status: 'active',
+      }])
+    }
+  } catch (e) {
+    console.log('Membership ensure note:', e)
+  }
 }
 
 export async function createInvoice(estateId: string, inv: Partial<Invoice>) {
@@ -398,6 +425,12 @@ export async function createInvoice(estateId: string, inv: Partial<Invoice>) {
 }
 
 export async function updateInvoiceStatus(invoiceId: string, status: Invoice['status'], verifiedBy?: string) {
+  // Load invoice to get estate + user
+  const { data: inv } = await supabase.from('invoices').select('estate_id').eq('id', invoiceId).single()
+  if (inv) {
+    const { data: { user } } = await supabase.auth.getUser()
+    if (user) await ensureManagerMembership(user.id, inv.estate_id)
+  }
   const { error } = await supabase
     .from('invoices')
     .update({
@@ -438,6 +471,23 @@ export async function updateComplaintStatus(id: string, status: Complaint['statu
 }
 
 export async function createEmergencyAlert(estateId: string, userId: string | null, a: { type: string; houseNumber: string; tenantName: string; location: string }) {
+  // Tenant creates — verify tenant membership exists
+  if (userId && estateId) {
+    try {
+      const { data: existing } = await supabase
+        .from('estate_memberships')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('estate_id', estateId)
+        .limit(1)
+      if (!existing || existing.length === 0) {
+        // Auto-create tenant membership
+        await supabase.from('estate_memberships').insert([{
+          user_id: userId, estate_id: estateId, role: 'tenant', status: 'active',
+        }])
+      }
+    } catch (e) { console.log('Alert membership note:', e) }
+  }
   const { data, error } = await supabase
     .from('emergency_alerts')
     .insert([{
