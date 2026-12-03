@@ -8,6 +8,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { supabase } from './supabase'
 import * as db from './db'
+import {
+  checkPasswordStrength, isPasswordStrongEnough, checkPasswordBreached,
+  isValidEmail, isDisposableEmail, sanitizeInput, sanitizeIdentifier,
+  checkRateLimit, clearAllSensitiveData, type PasswordStrength
+} from './security'
 import { Icon } from '@iconify/react'
 import { QRCodeSVG } from 'qrcode.react'
 import type { Screen, EstateConfig, TenantInfo, Notification, Invoice, Complaint, EmergencyAlert, GuestCode } from './types'
@@ -227,22 +232,54 @@ function ManagerSignUpScreen({ go, config, refreshEstateId }: { go: (s: Screen) 
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const set = (k: keyof typeof f) => (v: string) => setF({ ...f, [k]: v })
+  const [pwStrength, setPwStrength] = useState<PasswordStrength | null>(null)
   const handleSignUp = async () => {
-    if (!f.email.trim() || !f.pw.trim()) { setError('Please fill in email and password'); return }
-    if (f.pw.length < 10) { setError('Password must be at least 10 characters'); return }
+    // Input sanitization
+    const email = sanitizeInput(f.email, 100)
+    const pw = f.pw
+    if (!email || !pw) { setError('Please fill in email and password'); return }
+
+    // Email validation
+    if (!isValidEmail(email)) { setError('Please enter a valid email address'); return }
+    if (isDisposableEmail(email)) { setError('Please use a permanent email address (not a temporary one)'); return }
+
+    // Client-side rate limiting (defense-in-depth)
+    const rl = checkRateLimit('signup', 5, 10 * 60 * 1000)  // 5 attempts per 10 min
+    if (!rl.allowed) {
+      setError(`Too many attempts. Try again in ${Math.ceil(rl.retryAfterMs / 60000)} minutes.`)
+      return
+    }
+
+    // Password strength
+    if (!isPasswordStrongEnough(pw)) {
+      setError('Password is too weak. Use 10+ chars with uppercase, number, and symbol.')
+      return
+    }
+
     setLoading(true); setError('')
+
+    // Check if password was breached (async, non-blocking for UX)
+    try {
+      const { breached, count } = await checkPasswordBreached(pw)
+      if (breached) {
+        setError(`This password appeared ${count.toLocaleString()} times in data breaches. Please choose a unique password.`)
+        setLoading(false)
+        return
+      }
+    } catch {}
+
     try {
       const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
-        email: f.email.trim(),
-        password: f.pw,
-        options: { data: { first_name: f.name, surname: f.surname, phone: f.phone } }
+        email,
+        password: pw,
+        options: { data: { first_name: sanitizeIdentifier(f.name, 50), surname: sanitizeIdentifier(f.surname, 50), phone: sanitizeIdentifier(f.phone, 20) } }
       })
       if (signUpError) { setError(signUpError.message); setLoading(false); return }
       // Create estate + manager membership in Supabase
       const userId = signUpData.user?.id
       if (userId) {
         try {
-          const estate = await db.createEstateForManager(userId, f.email.trim(), config)
+          const estate = await db.createEstateForManager(userId, email, config)
           localStorage.setItem('ef_estate_id', estate.id)
           const cfgData = db.estateRowToConfig(estate)
           localStorage.setItem('ef_estate_data', JSON.stringify(cfgData))
@@ -311,8 +348,21 @@ function ManagerSignUpScreen({ go, config, refreshEstateId }: { go: (s: Screen) 
                 className="w-full py-3.5 px-5 bg-white rounded-xl border-0 font-semibold text-black placeholder-gray-400 text-sm outline-none shadow-sm" />
               <input type="email" placeholder="Email Address" value={f.email} onChange={(e) => set('email')(e.target.value)}
                 className="w-full py-3.5 px-5 bg-white rounded-xl border-0 font-semibold text-black placeholder-gray-400 text-sm outline-none shadow-sm" />
-              <input type="password" placeholder="Password" value={f.pw} onChange={(e) => set('pw')(e.target.value)}
+              <input type="password" placeholder="Password (min 10 chars)" value={f.pw} onChange={(e) => { set('pw')(e.target.value); setPwStrength(checkPasswordStrength(e.target.value)) }}
                 className="w-full py-3.5 px-5 bg-white rounded-xl border-0 font-semibold text-black placeholder-gray-400 text-sm outline-none shadow-sm" />
+              {f.pw && pwStrength && (
+                <div className="flex flex-col gap-1 -mt-1">
+                  <div className="flex gap-1">
+                    {[0, 1, 2, 3, 4].map(i => (
+                      <div key={i} className="flex-1 h-1.5 rounded-full transition-colors" style={{ backgroundColor: i <= pwStrength.score ? pwStrength.color : '#e5e7eb' }} />
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-xs font-bold" style={{ color: pwStrength.color }}>{pwStrength.label}</span>
+                    {pwStrength.feedback.length > 0 && <span className="text-xs text-gray-400">{pwStrength.feedback[0]}</span>}
+                  </div>
+                </div>
+              )}
               
               {error && (
                 <div className="bg-red-500/25 backdrop-blur-sm rounded-xl px-4 py-3 border border-red-400/40">
@@ -348,10 +398,20 @@ function ManagerLoginScreen({ go, config, refreshEstateId, setConfig, setEstateI
   const [error, setError] = useState('')
 
   const handleLogin = async () => {
-    if (!email.trim() || !pw.trim()) { setError('Please fill in email and password'); return }
+    const sanitizedEmail = sanitizeInput(email, 100)
+    if (!sanitizedEmail || !pw.trim()) { setError('Please fill in email and password'); return }
+    if (!isValidEmail(sanitizedEmail)) { setError('Please enter a valid email address'); return }
+
+    // Rate limit login attempts (prevent brute force)
+    const rl = checkRateLimit('login', 8, 15 * 60 * 1000)  // 8 attempts per 15 min
+    if (!rl.allowed) {
+      setError(`Too many login attempts. Try again in ${Math.ceil(rl.retryAfterMs / 60000)} minutes.`)
+      return
+    }
+
     setLoading(true); setError('')
     try {
-      const { data, error: loginError } = await supabase.auth.signInWithPassword({ email: email.trim(), password: pw })
+      const { data, error: loginError } = await supabase.auth.signInWithPassword({ email: sanitizedEmail, password: pw })
       if (loginError) { setError(loginError.message); setLoading(false); return }
       const user = data.user
       if (user) {
@@ -365,7 +425,7 @@ function ManagerLoginScreen({ go, config, refreshEstateId, setConfig, setEstateI
             localStorage.setItem('ef_role', info.role || '')
             setActiveRole(info.role || '')
           } else {
-            const estate = await db.loadEstateForManager(email.trim())
+            const estate = await db.loadEstateForManager(sanitizedEmail)
             if (estate) {
               localStorage.setItem('ef_estate_id', estate.id)
               setEstateId(estate.id)
@@ -1540,29 +1600,61 @@ function TenantOnboardingScreen({ go, config, setTenant, refreshEstateId }: { go
   const [name, setName] = useState(''); const [house, setHouse] = useState(''); const [avatar, setAvatar] = useState(''); const [email, setEmail] = useState(''); const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [pwStrength, setPwStrength] = useState<PasswordStrength | null>(null)
   const currentEstateId = localStorage.getItem('ef_estate_id') || ''
   const handleSave = async () => {
-    if (!name.trim() || !house.trim()) return
-    if (!email.trim() || !password.trim()) { setError('Email and password required so you can log in on any device'); return }
-    if (password.length < 10) { setError('Password must be at least 10 characters for security'); return }
+    const sanitizedName = sanitizeIdentifier(name, 80)
+    const sanitizedHouse = sanitizeIdentifier(house, 30)
+    const sanitizedEmail = sanitizeInput(email, 100)
+    if (!sanitizedName || !sanitizedHouse) return
+    if (!sanitizedEmail || !password) { setError('Email and password required so you can log in on any device'); return }
+
+    // Email validation
+    if (!isValidEmail(sanitizedEmail)) { setError('Please enter a valid email address'); return }
+    if (isDisposableEmail(sanitizedEmail)) { setError('Please use a permanent email address'); return }
+
+    // Rate limiting
+    const rl = checkRateLimit('tenant_signup', 5, 10 * 60 * 1000)
+    if (!rl.allowed) {
+      setError(`Too many attempts. Try again in ${Math.ceil(rl.retryAfterMs / 60000)} minutes.`)
+      return
+    }
+
+    // Password strength
+    if (!isPasswordStrongEnough(password)) {
+      setError('Password is too weak. Use 10+ chars with uppercase, number, and symbol.')
+      return
+    }
+
     setLoading(true); setError('')
+
+    // Check breached password
+    try {
+      const { breached, count } = await checkPasswordBreached(password)
+      if (breached) {
+        setError(`This password appeared in ${count.toLocaleString()} data breaches. Please choose a unique one.`)
+        setLoading(false)
+        return
+      }
+    } catch {}
+
     try {
       // Create Supabase Auth account for the tenant (makes them live across devices)
       const { data: authData, error: authError } = await supabase.auth.signUp({
-        email: email.trim(),
+        email: sanitizedEmail,
         password,
-        options: { data: { first_name: name, role: 'tenant' } }
+        options: { data: { first_name: sanitizedName, role: 'tenant' } }
       })
       if (authError) { setError(authError.message); setLoading(false); return }
       const userId = authData.user?.id || null
-      const newTenant = { name: name.trim(), houseNumber: house.trim(), avatar, email: email.trim(), joinedDate: new Date().toLocaleDateString(), phone: '' }
+      const newTenant = { name: sanitizedName, houseNumber: sanitizedHouse, avatar, email: sanitizedEmail, joinedDate: new Date().toLocaleDateString(), phone: '' }
       setTenant(newTenant)
       localStorage.setItem('ef_role', 'tenant')
       // Save tenant + membership to Supabase
       await db.tenantJoinEstate(currentEstateId, userId, {
-        name: name.trim(),
-        houseNumber: house.trim(),
-        email: email.trim(),
+        name: sanitizedName,
+        houseNumber: sanitizedHouse,
+        email: sanitizedEmail,
         phone: '',
       })
       refreshEstateId?.()
@@ -1582,7 +1674,20 @@ function TenantOnboardingScreen({ go, config, setTenant, refreshEstateId }: { go
       <Field placeholder="Your Full Name" value={name} onChange={setName} />
       <Field placeholder="House / Unit Number" value={house} onChange={setHouse} />
       <Field placeholder="Email (for login on any device)" type="email" value={email} onChange={setEmail} />
-      <Field placeholder="Create a password (min 6 chars)" type="password" value={password} onChange={setPassword} />
+      <Field placeholder="Create a password (min 10 chars, mixed case, number, symbol)" type="password" value={password} onChange={(v) => { setPassword(v); setPwStrength(checkPasswordStrength(v)) }} />
+      {password && pwStrength && (
+        <div className="flex flex-col gap-1 -mt-2">
+          <div className="flex gap-1 px-1">
+            {[0, 1, 2, 3, 4].map(i => (
+              <div key={i} className="flex-1 h-1.5 rounded-full transition-colors" style={{ backgroundColor: i <= pwStrength.score ? pwStrength.color : '#e5e7eb' }} />
+            ))}
+          </div>
+          <div className="flex items-center justify-between px-1">
+            <span className="text-xs font-bold" style={{ color: pwStrength.color }}>{pwStrength.label}</span>
+            {pwStrength.feedback.length > 0 && <span className="text-xs text-gray-400">{pwStrength.feedback[0]}</span>}
+          </div>
+        </div>
+      )}
       {error && <div className="bg-red-500/20 backdrop-blur-sm rounded-xl px-4 py-3 border border-red-400/40"><p className="text-red-700 text-sm font-semibold">{error}</p></div>}
       <ThemedBtn onClick={handleSave} color={name.trim() && house.trim() && email.trim() && password.trim() ? config.color : '#d1d5db'} className={(name.trim() && house.trim() && email.trim() && password.trim()) ? '' : 'opacity-50'}>{loading ? 'Setting up...' : 'Create Account & Join →'}</ThemedBtn>
     </div>
@@ -2609,8 +2714,9 @@ export default function App() {
 
   const setRole = (role: string) => { localStorage.setItem('ef_role', role); setActiveRole(role) }
   const clearSession = async () => {
-    localStorage.removeItem('ef_role'); setTenant(null); setActiveRole('')
+    setTenant(null); setActiveRole('')
     try { await supabase.auth.signOut() } catch {}
+    clearAllSensitiveData()
   }
   useEffect(() => {
     if (tenant && screen === 'tenant-home') {

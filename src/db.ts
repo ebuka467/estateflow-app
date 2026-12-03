@@ -138,6 +138,22 @@ export async function loadEstateByJoinCode(code: string) {
 // Save estate config back to DB
 // ---------------------------------------------------------------
 export async function saveEstateConfig(estateId: string, config: EstateConfig) {
+  // Log config change (especially important for bank details)
+  const { data: { user } } = await supabase.auth.getUser()
+  if (user) {
+    await supabase.rpc('log_security_event', {
+      p_estate_id: estateId,
+      p_action: 'estate_config_update',
+      p_target_table: 'estates',
+      p_target_id: estateId,
+      p_metadata: {
+        bank_changed: true,
+        account_number: config.estateAccountNumber ? '***' + config.estateAccountNumber.slice(-4) : null,
+        account_name: config.estateAccountName,
+        bank: config.estateBank,
+      },
+    }).then(({ error }) => { if (error) console.log('Audit log note:', error.message) })
+  }
   const { error } = await supabase
     .from('estates')
     .update({
@@ -426,10 +442,24 @@ export async function createInvoice(estateId: string, inv: Partial<Invoice>) {
 
 export async function updateInvoiceStatus(invoiceId: string, status: Invoice['status'], verifiedBy?: string) {
   // Load invoice to get estate + user
-  const { data: inv } = await supabase.from('invoices').select('estate_id').eq('id', invoiceId).single()
-  if (inv) {
-    const { data: { user } } = await supabase.auth.getUser()
-    if (user) await ensureManagerMembership(user.id, inv.estate_id)
+  const { data: inv } = await supabase.from('invoices').select('estate_id, total_amount, tenant_name, house_number').eq('id', invoiceId).single()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (inv && user) {
+    await ensureManagerMembership(user.id, inv.estate_id)
+    // Log sensitive financial operation to audit trail
+    await supabase.rpc('log_security_event', {
+      p_estate_id: inv.estate_id,
+      p_action: `invoice_${status}`,
+      p_target_table: 'invoices',
+      p_target_id: invoiceId,
+      p_metadata: {
+        status,
+        verified_by: verifiedBy,
+        amount: inv.total_amount,
+        tenant: inv.tenant_name,
+        house: inv.house_number,
+      },
+    }).then(({ error }) => { if (error) console.log('Audit log note:', error.message) })
   }
   const { error } = await supabase
     .from('invoices')
