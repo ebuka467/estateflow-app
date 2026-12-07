@@ -174,6 +174,7 @@ export async function saveEstateConfig(estateId: string, config: EstateConfig) {
       bg_image_url: config.bgImageUrl,
       enable_3d: config.enable3D,
       solid_bg_color: config.solidBgColor,
+      dark_mode: config.darkMode,
     })
     .eq('id', estateId)
   if (error) throw error
@@ -200,6 +201,7 @@ export function estateRowToConfig(e: any): Partial<EstateConfig> {
     bgImageUrl: e.bg_image_url || '',
     enable3D: e.enable_3d !== false,
     solidBgColor: e.solid_bg_color || '',
+    darkMode: e.dark_mode === true,
   }
 }
 

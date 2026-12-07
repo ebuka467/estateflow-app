@@ -91,6 +91,9 @@ export interface EstateConfig {
   threeDScale: number
   threeDSpeed: number
 
+  // Appearance
+  darkMode: boolean
+
   // Financial
   monthlyDues: number
   estateAccountNumber: string

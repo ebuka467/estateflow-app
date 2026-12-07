@@ -1970,11 +1970,32 @@ function TenantProfileScreen({ go, config, tenant, setTenant }: { go: (s: Screen
   </div>
 }
 
-function TenantSettingsScreen({ go, config, clearSession }: { go: (s: Screen) => void; config: EstateConfig; clearSession: () => void }) {
+function TenantSettingsScreen({ go, config, setConfig, clearSession }: { go: (s: Screen) => void; config: EstateConfig; setConfig: (c: EstateConfig) => void; clearSession: () => void }) {
   const [notifOn, setNotifOn] = useState(true)
   return <div className="flex flex-col h-full" style={{ backgroundColor: config.color + '18' }}>
     <div className="flex items-center gap-3 px-5 pt-[max(3rem,env(safe-area-inset-top))] pb-4 border-b" style={{ backgroundColor: config.color, borderColor: config.color + '30' }}><PageBack light onClick={() => go('tenant-home')} /><h2 className="font-black text-xl">Settings</h2></div>
     <div className="flex-1 overflow-y-auto px-5 py-5 flex flex-col gap-4">
+      <div className="rounded-2xl p-5 shadow-sm" style={{ backgroundColor: "white", border: "1px solid " + config.color + "18" }}>
+        <p className="text-xs font-bold text-gray-400 uppercase tracking-wide mb-3">Appearance</p>
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ backgroundColor: config.color + '18' }}>
+              <Icon icon={config.darkMode ? "mdi:moon-waning-crescent" : "mdi:white-balance-sunny"} width="22" height="22" style={{ color: config.color }} />
+            </div>
+            <div>
+              <p className="font-bold text-gray-800">Dark Mode</p>
+              <p className="text-xs text-gray-500">{config.darkMode ? 'Easy on the eyes' : 'Switch to dark theme'}</p>
+            </div>
+          </div>
+          <button
+            onClick={() => setConfig({ ...config, darkMode: !config.darkMode })}
+            className="w-12 h-7 rounded-full p-0.5 transition-colors"
+            style={{ backgroundColor: config.darkMode ? config.color : '#d1d5db' }}
+          >
+            <div className="w-6 h-6 rounded-full bg-white shadow-sm transition-transform" style={{ transform: config.darkMode ? 'translateX(20px)' : 'translateX(0)' }} />
+          </button>
+        </div>
+      </div>
       <div className="rounded-2xl p-5 shadow-sm" style={{ backgroundColor: "white", border: "1px solid " + config.color + "18" }}><p className="text-xs font-bold text-gray-400 uppercase tracking-wide mb-3">Notifications</p>
         <div className="flex items-center justify-between"><span className="font-bold text-gray-800">Enable Notifications</span><button onClick={() => setNotifOn(!notifOn)} className="w-12 h-7 rounded-full p-0.5 transition-colors" style={{ backgroundColor: notifOn ? '#1B873F' : '#d1d5db' }}><div className="w-6 h-6 rounded-full bg-white shadow-sm transition-transform" style={{ transform: notifOn ? 'translateX(20px)' : 'translateX(0)' }} /></button></div>
       </div>
@@ -2462,7 +2483,7 @@ function SearchTenantScreen({ go, config, tenantLogins, invoices }: {
 // ============================================
 // MANAGER SETTINGS
 // ============================================
-function ManagerSettingsScreen({ go, config, tenantLogins, userEmail, clearSession }: { go: (s: Screen) => void; config: EstateConfig; tenantLogins: { name: string; house: string; date: string }[]; userEmail?: string; clearSession: () => void }) {
+function ManagerSettingsScreen({ go, config, setConfig, tenantLogins, userEmail, clearSession }: { go: (s: Screen) => void; config: EstateConfig; setConfig: (c: EstateConfig) => void; tenantLogins: { name: string; house: string; date: string }[]; userEmail?: string; clearSession: () => void }) {
   const layoutId = config.layoutId
   const cardStyle = layoutId === 'morphic' ? { background: 'rgba(255,255,255,0.7)', backdropFilter: 'blur(20px)', border: '1px solid rgba(255,255,255,0.6)', boxShadow: '8px 8px 16px rgba(0,0,0,0.08), -8px -8px 16px rgba(255,255,255,0.9)' }
     : layoutId === 'neumorphic' ? { background: '#f0f0f0', boxShadow: '5px 5px 10px rgba(0,0,0,0.1), -5px -5px 10px rgba(255,255,255,0.8)' }
@@ -2474,6 +2495,27 @@ function ManagerSettingsScreen({ go, config, tenantLogins, userEmail, clearSessi
       <PageBack onClick={() => go('manager-home')} light /><h2 className="font-black text-xl text-white">Settings</h2>
     </div>
     <div className="flex-1 overflow-y-auto px-5 py-5 flex flex-col gap-4">
+      <div className="rounded-2xl p-5 shadow-sm" style={cardStyle}>
+        <p className="text-xs font-bold uppercase tracking-wide mb-3" style={{ color: config.color }}>Appearance</p>
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ backgroundColor: config.color + '18' }}>
+              <Icon icon={config.darkMode ? "mdi:moon-waning-crescent" : "mdi:white-balance-sunny"} width="22" height="22" style={{ color: config.color }} />
+            </div>
+            <div>
+              <p className="font-bold" style={{ color: '#111827' }}>Dark Mode</p>
+              <p className="text-xs" style={{ color: '#6b7280' }}>{config.darkMode ? 'Easy on the eyes' : 'Switch to dark theme'}</p>
+            </div>
+          </div>
+          <button
+            onClick={() => setConfig({ ...config, darkMode: !config.darkMode })}
+            className="w-12 h-7 rounded-full p-0.5 transition-colors"
+            style={{ backgroundColor: config.darkMode ? config.color : '#d1d5db' }}
+          >
+            <div className="w-6 h-6 rounded-full bg-white shadow-sm transition-transform" style={{ transform: config.darkMode ? 'translateX(20px)' : 'translateX(0)' }} />
+          </button>
+        </div>
+      </div>
       <div className="rounded-2xl p-5 shadow-sm" style={cardStyle}>
         <p className="text-xs font-bold uppercase tracking-wide mb-3" style={{ color: config.color }}>Tenant Logins: {tenantLogins.length}</p>
         {tenantLogins.length === 0 ? <p className="text-sm text-center py-4" style={{ color: '#9ca3af' }}>No tenants yet.</p> : tenantLogins.map((t, i) => (<div key={i} className="flex items-center gap-3 py-3 border-b last:border-0" style={{ borderColor: '#f3f4f6' }}><div className="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold" style={{ backgroundColor: config.color }}>{t.name[0] || ''}</div><div className="flex-1"><p className="font-bold text-sm" style={{ color: '#111827' }}>{t.name}</p><p className="text-xs" style={{ color: '#9ca3af' }}>{t.house} — Joined {t.date}</p></div></div>))}
@@ -2539,6 +2581,38 @@ export default function App() {
   const [guestCodes, setGuestCodes] = useState<GuestCode[]>([])
   const [estateId, setEstateId] = useState<string>(() => localStorage.getItem('ef_estate_id') || '')
   const go = useCallback((s: Screen) => { setMenuOpen(false); setScreen(s) }, [])
+
+  // Dark mode: apply to document, sync with config + localStorage
+  useEffect(() => {
+    const root = document.documentElement
+    if (config.darkMode) {
+      root.setAttribute('data-theme', 'dark')
+      root.style.colorScheme = 'dark'
+    } else {
+      root.removeAttribute('data-theme')
+      root.style.colorScheme = 'light'
+    }
+    // Persist user preference
+    try { localStorage.setItem('ef_dark_mode', config.darkMode ? '1' : '0') } catch {}
+  }, [config.darkMode])
+
+  // Initialize dark mode from localStorage on first load (before config arrives)
+  useEffect(() => {
+    const saved = localStorage.getItem('ef_dark_mode')
+    if (saved !== null) {
+      const isDark = saved === '1'
+      if (isDark !== config.darkMode) {
+        setConfig(prev => ({ ...prev, darkMode: isDark }))
+      }
+    } else {
+      // Fall back to system preference
+      const systemDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches
+      if (systemDark && !config.darkMode) {
+        setConfig(prev => ({ ...prev, darkMode: true }))
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // Helper: refresh estateId from localStorage (after signup/join)
   const refreshEstateId = useCallback(() => {
@@ -2740,7 +2814,7 @@ export default function App() {
     management: <ManagementScreen go={go} config={config} invoices={invoices} complaints={complaints} setComplaints={setComplaints} />,
     'announcement-editor': <AnnouncementEditorScreen go={go} config={config} setNotifications={setNotifications} notifications={notifications} />,
     invoices: <InvoicesScreen go={go} config={config} invoices={invoices} setInvoices={setInvoices} setNotifications={setNotifications} notifications={notifications} />,
-    'manager-settings': <ManagerSettingsScreen go={go} config={config} tenantLogins={tenantLogins} userEmail={userEmail} clearSession={clearSession} />,
+    'manager-settings': <ManagerSettingsScreen go={go} config={config} setConfig={setConfig} tenantLogins={tenantLogins} userEmail={userEmail} clearSession={clearSession} />,
     'tenant-code': <TenantCodeScreen go={go} config={config} setConfig={setConfig} />,
     'tenant-onboarding': <TenantOnboardingScreen go={go} config={config} setTenant={(t) => { setTenant(t); setRole('tenant') }} refreshEstateId={refreshEstateId} />,
     'tenant-home': <TenantHomeScreen go={go} config={config} tenant={tenant} notifications={notifications} setNotifications={setNotifications} menuOpen={menuOpen} setMenuOpen={setMenuOpen} />,
@@ -2749,7 +2823,7 @@ export default function App() {
     'tenant-receipts': <TenantReceiptsScreen go={go} config={config} invoices={invoices} tenant={tenant} />,
     'tenant-complaints': <TenantComplaintsScreen go={go} config={config} tenant={tenant} complaints={complaints} setComplaints={setComplaints} setNotifications={setNotifications} notifications={notifications} />,
     'tenant-profile': <TenantProfileScreen go={go} config={config} tenant={tenant} setTenant={setTenant} />,
-    'tenant-settings': <TenantSettingsScreen go={go} config={config} clearSession={clearSession} />,
+    'tenant-settings': <TenantSettingsScreen go={go} config={config} setConfig={setConfig} clearSession={clearSession} />,
     maintenance: <TenantComplaintsScreen go={go} config={config} tenant={tenant} complaints={complaints} setComplaints={setComplaints} setNotifications={setNotifications} notifications={notifications} />,
     emergency: <EmergencyScreen go={go} config={config} tenant={tenant} alerts={alerts} setAlerts={setAlerts} />,
     guest: <GuestScreen go={go} config={config} tenant={tenant} guestCodes={guestCodes} setGuestCodes={setGuestCodes} />,

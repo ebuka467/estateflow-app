@@ -494,6 +494,7 @@ export const DEFAULT_CONFIG: EstateConfig = {
   threeDOpacity: 0.2,
   threeDScale: 1,
   threeDSpeed: 20,
+  darkMode: false,
   monthlyDues: 15000,
   estateAccountNumber: '0123456789',
   estateAccountName: 'Greenview Estate Mgt',
