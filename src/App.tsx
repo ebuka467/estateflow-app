@@ -13,6 +13,11 @@ import {
   isValidEmail, isDisposableEmail, sanitizeInput, sanitizeIdentifier,
   checkRateLimit, clearAllSensitiveData, type PasswordStrength
 } from './security'
+import {
+  loadNotificationSettings, notifyAnnouncement, notifyPayment, notifyEmergency,
+  initAudio, getNotificationSettings, saveNotificationSettings, requestNotificationPermission,
+  previewSound, SOUND_OPTIONS, type NotificationSound
+} from './notifications'
 import { Icon } from '@iconify/react'
 import { QRCodeSVG } from 'qrcode.react'
 import type { Screen, EstateConfig, TenantInfo, Notification, Invoice, Complaint, EmergencyAlert, GuestCode } from './types'
@@ -1972,6 +1977,7 @@ function TenantProfileScreen({ go, config, tenant, setTenant }: { go: (s: Screen
 
 function TenantSettingsScreen({ go, config, setConfig, clearSession }: { go: (s: Screen) => void; config: EstateConfig; setConfig: (c: EstateConfig) => void; clearSession: () => void }) {
   const [notifOn, setNotifOn] = useState(true)
+  const [notifSettings, setNotifSettings] = useState(getNotificationSettings())
   return <div className="flex flex-col h-full" style={{ backgroundColor: config.color + '18' }}>
     <div className="flex items-center gap-3 px-5 pt-[max(3rem,env(safe-area-inset-top))] pb-4 border-b" style={{ backgroundColor: config.color, borderColor: config.color + '30' }}><PageBack light onClick={() => go('tenant-home')} /><h2 className="font-black text-xl">Settings</h2></div>
     <div className="flex-1 overflow-y-auto px-5 py-5 flex flex-col gap-4">
@@ -1996,8 +2002,81 @@ function TenantSettingsScreen({ go, config, setConfig, clearSession }: { go: (s:
           </button>
         </div>
       </div>
-      <div className="rounded-2xl p-5 shadow-sm" style={{ backgroundColor: "white", border: "1px solid " + config.color + "18" }}><p className="text-xs font-bold text-gray-400 uppercase tracking-wide mb-3">Notifications</p>
-        <div className="flex items-center justify-between"><span className="font-bold text-gray-800">Enable Notifications</span><button onClick={() => setNotifOn(!notifOn)} className="w-12 h-7 rounded-full p-0.5 transition-colors" style={{ backgroundColor: notifOn ? '#1B873F' : '#d1d5db' }}><div className="w-6 h-6 rounded-full bg-white shadow-sm transition-transform" style={{ transform: notifOn ? 'translateX(20px)' : 'translateX(0)' }} /></button></div>
+      {/* Notifications & Sounds */}
+      <div className="rounded-2xl p-5 shadow-sm" style={{ backgroundColor: "white", border: "1px solid " + config.color + "18" }}>
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2">
+            <Icon icon="mdi:bell-ring" width="20" height="20" style={{ color: config.color }} />
+            <p className="text-xs font-bold text-gray-400 uppercase tracking-wide">Notifications & Sounds</p>
+          </div>
+          <button
+            onClick={() => {
+              const next = !notifSettings.enabled
+              saveNotificationSettings({ enabled: next })
+              setNotifSettings(getNotificationSettings())
+              if (next && notifSettings.permission !== 'granted') {
+                requestNotificationPermission().then(() => setNotifSettings(getNotificationSettings()))
+              }
+            }}
+            className="w-12 h-7 rounded-full p-0.5 transition-colors"
+            style={{ backgroundColor: notifSettings.enabled ? config.color : '#d1d5db' }}
+          >
+            <div className="w-6 h-6 rounded-full bg-white shadow-sm transition-transform" style={{ transform: notifSettings.enabled ? 'translateX(20px)' : 'translateX(0)' }} />
+          </button>
+        </div>
+        {notifSettings.enabled ? <>
+          <p className="text-xs font-bold text-gray-500 mb-2">Notification Sound</p>
+          <div className="grid grid-cols-3 gap-2 mb-3">
+            {SOUND_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                onClick={() => {
+                  saveNotificationSettings({ sound: opt.id })
+                  setNotifSettings(getNotificationSettings())
+                  previewSound(opt.id)
+                }}
+                className="flex flex-col items-center gap-1 py-3 rounded-xl border-2 active:scale-95 transition-all"
+                style={{
+                  borderColor: notifSettings.sound === opt.id ? config.color : '#e5e7eb',
+                  backgroundColor: notifSettings.sound === opt.id ? config.color + '15' : 'transparent',
+                }}
+              >
+                <Icon icon={opt.icon} width="20" height="20" style={{ color: notifSettings.sound === opt.id ? config.color : '#6b7280' }} />
+                <span className="text-xs font-bold" style={{ color: notifSettings.sound === opt.id ? config.color : '#374151' }}>{opt.label}</span>
+              </button>
+            ))}
+          </div>
+          <p className="text-xs font-bold text-gray-500 mb-2">Volume: {Math.round(notifSettings.volume * 100)}%</p>
+          <input
+            type="range" min="0" max="100" step="5"
+            value={Math.round(notifSettings.volume * 100)}
+            onChange={(e) => {
+              const v = parseInt(e.target.value) / 100
+              saveNotificationSettings({ volume: v })
+              setNotifSettings(getNotificationSettings())
+              previewSound(notifSettings.sound)
+            }}
+            className="w-full"
+            style={{ accentColor: config.color }}
+          />
+          {notifSettings.permission !== 'granted' && (
+            <button
+              onClick={() => requestNotificationPermission().then(() => setNotifSettings(getNotificationSettings()))}
+              className="w-full mt-3 py-2.5 rounded-xl font-bold text-sm text-white active:scale-95 transition-transform"
+              style={{ backgroundColor: config.color }}
+            >
+              <Icon icon="mdi:bell-check" width="16" height="16" className="inline mr-1" />
+              Enable System Notifications
+            </button>
+          )}
+          {notifSettings.permission === 'denied' && (
+            <p className="text-xs text-center mt-2 text-red-500">
+              Notifications blocked. Enable in browser settings to receive alerts when app is closed.
+            </p>
+          )}
+        </> : (
+          <p className="text-sm text-gray-500">Notifications are off. Toggle on to receive alerts.</p>
+        )}
       </div>
       <div className="rounded-2xl p-5 shadow-sm" style={{ backgroundColor: "white", border: "1px solid " + config.color + "18" }}>
         <p className="text-xs font-bold text-red-400 uppercase tracking-wide mb-3">Account</p>
@@ -2484,6 +2563,8 @@ function SearchTenantScreen({ go, config, tenantLogins, invoices }: {
 // MANAGER SETTINGS
 // ============================================
 function ManagerSettingsScreen({ go, config, setConfig, tenantLogins, userEmail, clearSession }: { go: (s: Screen) => void; config: EstateConfig; setConfig: (c: EstateConfig) => void; tenantLogins: { name: string; house: string; date: string }[]; userEmail?: string; clearSession: () => void }) {
+  const [notifSettings, setNotifSettings] = useState(getNotificationSettings())
+  const [permRequested, setPermRequested] = useState(false)
   const layoutId = config.layoutId
   const cardStyle = layoutId === 'morphic' ? { background: 'rgba(255,255,255,0.7)', backdropFilter: 'blur(20px)', border: '1px solid rgba(255,255,255,0.6)', boxShadow: '8px 8px 16px rgba(0,0,0,0.08), -8px -8px 16px rgba(255,255,255,0.9)' }
     : layoutId === 'neumorphic' ? { background: '#f0f0f0', boxShadow: '5px 5px 10px rgba(0,0,0,0.1), -5px -5px 10px rgba(255,255,255,0.8)' }
@@ -2516,6 +2597,87 @@ function ManagerSettingsScreen({ go, config, setConfig, tenantLogins, userEmail,
           </button>
         </div>
       </div>
+
+      {/* Notifications & Sounds */}
+      <div className="rounded-2xl p-5 shadow-sm" style={cardStyle}>
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2">
+            <Icon icon="mdi:bell-ring" width="20" height="20" style={{ color: config.color }} />
+            <p className="text-xs font-bold uppercase tracking-wide" style={{ color: config.color }}>Notifications & Sounds</p>
+          </div>
+          <button
+            onClick={() => {
+              const next = !notifSettings.enabled
+              saveNotificationSettings({ enabled: next })
+              setNotifSettings(getNotificationSettings())
+              if (next && notifSettings.permission !== 'granted') {
+                requestNotificationPermission().then(() => setNotifSettings(getNotificationSettings()))
+              }
+            }}
+            className="w-12 h-7 rounded-full p-0.5 transition-colors"
+            style={{ backgroundColor: notifSettings.enabled ? config.color : '#d1d5db' }}
+          >
+            <div className="w-6 h-6 rounded-full bg-white shadow-sm transition-transform" style={{ transform: notifSettings.enabled ? 'translateX(20px)' : 'translateX(0)' }} />
+          </button>
+        </div>
+
+        {notifSettings.enabled ? <>
+          <p className="text-xs font-bold mb-2" style={{ color: '#6b7280' }}>Notification Sound</p>
+          <div className="grid grid-cols-3 gap-2 mb-3">
+            {SOUND_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                onClick={() => {
+                  saveNotificationSettings({ sound: opt.id })
+                  setNotifSettings(getNotificationSettings())
+                  previewSound(opt.id)
+                }}
+                className="flex flex-col items-center gap-1 py-3 rounded-xl border-2 active:scale-95 transition-all"
+                style={{
+                  borderColor: notifSettings.sound === opt.id ? config.color : '#e5e7eb',
+                  backgroundColor: notifSettings.sound === opt.id ? config.color + '15' : 'transparent',
+                }}
+              >
+                <Icon icon={opt.icon} width="20" height="20" style={{ color: notifSettings.sound === opt.id ? config.color : '#6b7280' }} />
+                <span className="text-xs font-bold" style={{ color: notifSettings.sound === opt.id ? config.color : '#374151' }}>{opt.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <p className="text-xs font-bold mb-2" style={{ color: '#6b7280' }}>Volume: {Math.round(notifSettings.volume * 100)}%</p>
+          <input
+            type="range" min="0" max="100" step="5"
+            value={Math.round(notifSettings.volume * 100)}
+            onChange={(e) => {
+              const v = parseInt(e.target.value) / 100
+              saveNotificationSettings({ volume: v })
+              setNotifSettings(getNotificationSettings())
+              previewSound(notifSettings.sound)
+            }}
+            className="w-full"
+            style={{ accentColor: config.color }}
+          />
+
+          {notifSettings.permission !== 'granted' && (
+            <button
+              onClick={() => requestNotificationPermission().then(() => setNotifSettings(getNotificationSettings()))}
+              className="w-full mt-3 py-2.5 rounded-xl font-bold text-sm text-white active:scale-95 transition-transform"
+              style={{ backgroundColor: config.color }}
+            >
+              <Icon icon="mdi:bell-check" width="16" height="16" className="inline mr-1" />
+              Enable System Notifications
+            </button>
+          )}
+          {notifSettings.permission === 'denied' && (
+            <p className="text-xs text-center mt-2" style={{ color: '#ef4444' }}>
+              Notifications blocked in browser settings. Enable them to receive alerts when the app is closed.
+            </p>
+          )}
+        </> : (
+          <p className="text-sm" style={{ color: '#6b7280' }}>Notifications are off. Toggle on to receive alerts for announcements and payments.</p>
+        )}
+      </div>
+
       <div className="rounded-2xl p-5 shadow-sm" style={cardStyle}>
         <p className="text-xs font-bold uppercase tracking-wide mb-3" style={{ color: config.color }}>Tenant Logins: {tenantLogins.length}</p>
         {tenantLogins.length === 0 ? <p className="text-sm text-center py-4" style={{ color: '#9ca3af' }}>No tenants yet.</p> : tenantLogins.map((t, i) => (<div key={i} className="flex items-center gap-3 py-3 border-b last:border-0" style={{ borderColor: '#f3f4f6' }}><div className="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold" style={{ backgroundColor: config.color }}>{t.name[0] || ''}</div><div className="flex-1"><p className="font-bold text-sm" style={{ color: '#111827' }}>{t.name}</p><p className="text-xs" style={{ color: '#9ca3af' }}>{t.house} — Joined {t.date}</p></div></div>))}
@@ -2613,6 +2775,41 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Initialize notification settings on first load
+  useEffect(() => {
+    loadNotificationSettings()
+  }, [])
+
+  // Track previous notification count to detect NEW announcements (avoid firing on initial load)
+  const prevNotificationsRef = useRef<number>(-1)
+  useEffect(() => {
+    if (prevNotificationsRef.current === -1) {
+      // First load — just record the count, don't notify
+      prevNotificationsRef.current = notifications.length
+      return
+    }
+    const prevCount = prevNotificationsRef.current
+    prevNotificationsRef.current = notifications.length
+
+    // If notifications increased, new ones arrived — fire notification for each new one
+    if (notifications.length > prevCount) {
+      const newCount = notifications.length - prevCount
+      const newOnes = notifications.slice(0, newCount)
+      for (const n of newOnes) {
+        if (n.type === 'announcement') {
+          notifyAnnouncement(
+            { title: n.title, message: n.message, priority: 'normal' },
+            () => go('manager-home')
+          )
+        } else if (n.type === 'payment') {
+          notifyPayment(n.title, n.message)
+        } else if (n.type === 'emergency') {
+          notifyEmergency(n.title, n.message)
+        }
+      }
+    }
+  }, [notifications, go])
 
   // Helper: refresh estateId from localStorage (after signup/join)
   const refreshEstateId = useCallback(() => {
